@@ -131,32 +131,103 @@ func (g *Graph[S, E]) Mermaid(opts MermaidOptions) string { return RenderMermaid
 // Validate returns structural problems in the declared topology; empty when valid.
 func (g *Graph[S, E]) Validate() []Problem { return Validate(g.Describe()) }
 
+// Cursor creates an initial Cursor at the graph's entry node.
+func (g *Graph[S, E]) Cursor(input S) Cursor[S] { return Cursor[S]{Node: g.entry, State: input} }
+
+func (g *Graph[S, E]) checkCursor(c Cursor[S]) (*slot[S, E], error) {
+	s, ok := g.index[c.Node]
+	if !ok {
+		return nil, fmt.Errorf("unknown node '%s'", c.Node)
+	}
+	if c.Steps < 0 {
+		return nil, fmt.Errorf("invalid cursor steps '%d'", c.Steps)
+	}
+	return s, nil
+}
+
+// Step executes a single node from c. Nodes are loaded lazily, the first time
+// they are reached. It returns an error for an invalid cursor or an undeclared
+// outcome; ctx is not consulted (Resume checks it between nodes).
+func (g *Graph[S, E]) Step(ctx context.Context, c Cursor[S], env E) (StepResult[S], error) {
+	s, err := g.checkCursor(c)
+	if err != nil {
+		return StepResult[S]{}, err
+	}
+	s.once.Do(func() { s.fn = s.load() })
+	output, outcome := s.fn(ctx, c.State, env)
+	steps := c.Steps + 1
+
+	next, ok := s.route[outcome]
+	if !ok {
+		res := StepResult[S]{Done: true, Exit: Exit[S]{State: output, LastNode: c.Node, Outcome: outcome, Steps: steps}}
+		return res, fmt.Errorf("node '%s' returned undeclared outcome '%s'", c.Node, outcome)
+	}
+	if next == END {
+		return StepResult[S]{Done: true, Exit: Exit[S]{State: output, LastNode: c.Node, Outcome: outcome, Steps: steps}}, nil
+	}
+	return StepResult[S]{
+		Cursor:   Cursor[S]{Node: next, State: output, Steps: steps},
+		LastNode: c.Node,
+		Outcome:  outcome,
+	}, nil
+}
+
+// Resume runs from start until END or a cooperative pause (ctx cancelled,
+// opts.MaxSteps reached, or opts.OnStep returning false), in which case the
+// result is not Done and holds the cursor to continue from. Pausing is not an
+// error; invalid cursors, undeclared outcomes and OnStep errors are.
+func (g *Graph[S, E]) Resume(ctx context.Context, start Cursor[S], env E, opts ResumeOptions[S]) (ResumeResult[S], error) {
+	if _, err := g.checkCursor(start); err != nil {
+		return ResumeResult[S]{}, err
+	}
+	if opts.MaxSteps < 0 {
+		return ResumeResult[S]{}, fmt.Errorf("MaxSteps must be non-negative, got %d", opts.MaxSteps)
+	}
+	cursor := start
+	for executed := 0; ; executed++ {
+		if ctx.Err() != nil || (opts.MaxSteps > 0 && executed >= opts.MaxSteps) {
+			return ResumeResult[S]{Cursor: cursor}, nil
+		}
+		res, err := g.Step(ctx, cursor, env)
+		if err != nil {
+			return ResumeResult[S]{}, err
+		}
+		cont := true
+		if opts.OnStep != nil {
+			if cont, err = opts.OnStep(res); err != nil {
+				return ResumeResult[S]{}, err
+			}
+		}
+		if res.Done {
+			return ResumeResult[S]{Done: true, Exit: res.Exit}, nil
+		}
+		cursor = res.Cursor
+		if !cont {
+			return ResumeResult[S]{Cursor: cursor}, nil
+		}
+	}
+}
+
 // Run executes from the entry node until an outcome routed to END. Nodes are
 // loaded lazily, the first time they are reached.
 //
 // It returns an error if a node returns an undeclared outcome or ctx is
 // cancelled between nodes; the Exit then holds the progress made so far.
 func (g *Graph[S, E]) Run(ctx context.Context, input S, env E) (Exit[S], error) {
-	state := input
-	exit := Exit[S]{State: state}
-	current := g.entry
-
+	cursor := g.Cursor(input)
+	exit := Exit[S]{State: input}
 	for {
 		if err := ctx.Err(); err != nil {
 			return exit, err
 		}
-		s := g.index[current]
-		s.once.Do(func() { s.fn = s.load() })
-		output, outcome := s.fn(ctx, state, env)
-		exit = Exit[S]{State: output, LastNode: current, Outcome: outcome, Steps: exit.Steps + 1}
-
-		next, ok := s.route[outcome]
-		if !ok {
-			return exit, fmt.Errorf("node '%s' returned undeclared outcome '%s'", current, outcome)
+		res, err := g.Step(ctx, cursor, env)
+		if res.Done {
+			return res.Exit, err
 		}
-		if next == END {
-			return exit, nil
+		if err != nil {
+			return exit, err
 		}
-		state, current = output, next
+		exit = Exit[S]{State: res.Cursor.State, LastNode: res.LastNode, Outcome: res.Outcome, Steps: res.Cursor.Steps}
+		cursor = res.Cursor
 	}
 }

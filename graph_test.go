@@ -331,3 +331,103 @@ func TestValidateReportsNoPathToEndIncludingExitlessCycles(t *testing.T) {
 	})
 	eq(t, g.Validate(), g.Validate())
 }
+
+func countGraph(target int) *anda.Graph[int, struct{}] {
+	return anda.MustGraph("count",
+		anda.Node("count", func() anda.NodeFn[int, struct{}, string] { return countToNode(target) },
+			anda.On("Again", "count"), anda.End("Finished")),
+	)
+}
+
+func TestCursorAndStepAdvanceOneNodeAtATime(t *testing.T) {
+	g := countGraph(2)
+	c := g.Cursor(0)
+	eq(t, c, anda.Cursor[int]{Node: "count"})
+	r1, err := g.Step(ctx, c, struct{}{})
+	if err != nil || r1.Done {
+		t.Fatalf("%+v %v", r1, err)
+	}
+	eq(t, r1.Cursor, anda.Cursor[int]{Node: "count", State: 1, Steps: 1})
+	eq(t, r1.Outcome, "Again")
+	r2, err := g.Step(ctx, r1.Cursor, struct{}{})
+	if err != nil || !r2.Done {
+		t.Fatalf("%+v %v", r2, err)
+	}
+	eq(t, r2.Exit, anda.Exit[int]{State: 2, LastNode: "count", Outcome: "Finished", Steps: 2})
+}
+
+func TestStepRejectsBadCursors(t *testing.T) {
+	g := countGraph(2)
+	if _, err := g.Step(ctx, anda.Cursor[int]{Node: "nope"}, struct{}{}); err == nil {
+		t.Fatal("unknown node accepted")
+	}
+	if _, err := g.Step(ctx, anda.Cursor[int]{Node: "count", Steps: -1}, struct{}{}); err == nil {
+		t.Fatal("negative steps accepted")
+	}
+	if _, err := g.Resume(ctx, anda.Cursor[int]{Node: "nope"}, struct{}{}, anda.ResumeOptions[int]{}); err == nil {
+		t.Fatal("resume accepted unknown node")
+	}
+	if _, err := g.Resume(ctx, g.Cursor(0), struct{}{}, anda.ResumeOptions[int]{MaxSteps: -1}); err == nil {
+		t.Fatal("negative MaxSteps accepted")
+	}
+}
+
+func TestResumeMaxStepsPausesThenContinuesOnFreshGraph(t *testing.T) {
+	res, err := countGraph(5).Resume(ctx, countGraph(5).Cursor(0), struct{}{}, anda.ResumeOptions[int]{MaxSteps: 2})
+	if err != nil || res.Done {
+		t.Fatalf("%+v %v", res, err)
+	}
+	eq(t, res.Cursor, anda.Cursor[int]{Node: "count", State: 2, Steps: 2})
+	// A new Graph instance picks up from the saved cursor and matches Run.
+	res, err = countGraph(5).Resume(ctx, res.Cursor, struct{}{}, anda.ResumeOptions[int]{})
+	if err != nil || !res.Done {
+		t.Fatalf("%+v %v", res, err)
+	}
+	want, _ := countGraph(5).Run(ctx, 0, struct{}{})
+	eq(t, res.Exit, want)
+}
+
+func TestResumeOnStepCheckpointsAndCanPause(t *testing.T) {
+	var saved []int
+	res, err := countGraph(5).Resume(ctx, countGraph(5).Cursor(0), struct{}{}, anda.ResumeOptions[int]{
+		OnStep: func(r anda.StepResult[int]) (bool, error) {
+			saved = append(saved, r.Cursor.State)
+			return len(saved) < 3, nil
+		},
+	})
+	if err != nil || res.Done {
+		t.Fatalf("%+v %v", res, err)
+	}
+	eq(t, saved, []int{1, 2, 3})
+	eq(t, res.Cursor.State, 3)
+}
+
+func TestResumeOnStepErrorIsReturned(t *testing.T) {
+	boom := errors.New("boom")
+	_, err := countGraph(5).Resume(ctx, countGraph(5).Cursor(0), struct{}{}, anda.ResumeOptions[int]{
+		OnStep: func(anda.StepResult[int]) (bool, error) { return true, boom },
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestResumePausesOnCancelledContext(t *testing.T) {
+	c, cancel := context.WithCancel(ctx)
+	g := countGraph(5)
+	res, err := g.Resume(c, g.Cursor(0), struct{}{}, anda.ResumeOptions[int]{
+		OnStep: func(anda.StepResult[int]) (bool, error) { cancel(); return true, nil },
+	})
+	if err != nil || res.Done {
+		t.Fatalf("%+v %v", res, err)
+	}
+	eq(t, res.Cursor.Steps, 1)
+}
+
+func TestResumeReturnsExitWhenDone(t *testing.T) {
+	g := countGraph(3)
+	res, err := g.Resume(ctx, g.Cursor(0), struct{}{}, anda.ResumeOptions[int]{})
+	if err != nil || !res.Done || res.Exit.State != 3 || res.Exit.Steps != 3 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
