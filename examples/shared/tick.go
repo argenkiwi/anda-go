@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"anda"
+	"github.com/argenkiwi/anda-go"
 )
 
 type TickOutcome string

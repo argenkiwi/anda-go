@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"anda/examples/shared"
+	"github.com/argenkiwi/anda-go/examples/shared"
 )
 
 func inc() func(context.Context, *simple, *shared.ScriptedEnv) (*simple, shared.TickOutcome) {

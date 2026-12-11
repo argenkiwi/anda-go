@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"anda"
+	"github.com/argenkiwi/anda-go"
 )
 
 // DefaultStart is the starting value used when the user enters nothing.

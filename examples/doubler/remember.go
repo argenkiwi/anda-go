@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 
-	"anda"
+	"github.com/argenkiwi/anda-go"
 )
 
 type RememberOutcome string

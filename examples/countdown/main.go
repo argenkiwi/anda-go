@@ -7,8 +7,8 @@ import (
 	"os/signal"
 	"time"
 
-	"anda"
-	"anda/examples/shared"
+	"github.com/argenkiwi/anda-go"
+	"github.com/argenkiwi/anda-go/examples/shared"
 )
 
 // TickDelay is how long STEP waits each tick.
