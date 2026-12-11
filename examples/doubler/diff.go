@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"anda"
-	"anda/examples/shared"
+	"github.com/argenkiwi/anda-go"
+	"github.com/argenkiwi/anda-go/examples/shared"
 )
 
 type DiffOutcome string

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"anda"
+	"github.com/argenkiwi/anda-go"
 )
 
 var ctx = context.Background()

@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"time"
 
-	"anda"
-	"anda/examples/shared"
+	"github.com/argenkiwi/anda-go"
+	"github.com/argenkiwi/anda-go/examples/shared"
 )
 
 // StopProbability is the chance that DOUBLE moves to DIFF after each tick.
