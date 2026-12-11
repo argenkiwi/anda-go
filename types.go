@@ -45,3 +45,47 @@ func (e *BuildError) Error() string { return e.msg }
 func buildErrorf(format string, args ...any) *BuildError {
 	return &BuildError{msg: fmt.Sprintf(format, args...)}
 }
+
+// Cursor is the execution position between node steps. It is serialisable
+// only if S is.
+type Cursor[S any] struct {
+	// Node is the name of the next node to execute.
+	Node string
+	// State is the input state to pass to Node.
+	State S
+	// Steps is the cumulative number of node executions completed so far.
+	Steps int
+}
+
+// StepResult is the result of executing a single node via Graph.Step. When
+// Done, Exit is set; otherwise Cursor is the next position.
+type StepResult[S any] struct {
+	Done   bool
+	Exit   Exit[S]
+	Cursor Cursor[S]
+	// LastNode and Outcome describe the node that just ran.
+	LastNode string
+	Outcome  string
+}
+
+// ResumeOptions configures Graph.Resume. ctx cancellation also pauses it.
+type ResumeOptions[S any] struct {
+	// MaxSteps is the maximum number of nodes to execute in this call.
+	// Zero means unlimited; negative is an error.
+	MaxSteps int
+	// OnStep is called after each node, before the next one starts. Use it to
+	// persist result.Cursor (or clean up on result.Done). Returning false
+	// pauses cleanly after the checkpoint. A returned error is returned by
+	// Resume even though the node already ran: treat the last persisted
+	// cursor as current, so that node is replayed and its side effects should
+	// be idempotent.
+	OnStep func(result StepResult[S]) (bool, error)
+}
+
+// ResumeResult is the result of Graph.Resume. When Done, Exit is set;
+// otherwise execution paused and Cursor is where to continue.
+type ResumeResult[S any] struct {
+	Done   bool
+	Exit   Exit[S]
+	Cursor Cursor[S]
+}

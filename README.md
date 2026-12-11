@@ -40,6 +40,27 @@ fmt.Println(exit.State, exit.Outcome, err) // 3 Done <nil>
 - **Integers are `int64`**, so overflow is checked against `math.MaxInt64` rather than `Number.MAX_SAFE_INTEGER`.
 - `MermaidOptions.Title == ""` means no title.
 
+## Stepping and resuming
+
+`Run` goes from the entry to `END` in one go. To survive interruptions, drive the graph a node at a time with a **cursor**: the next node, its input state and how many steps have run.
+
+- `g.Cursor(input)` creates a cursor at the entry node.
+- `g.Step(ctx, cursor, env)` runs one node and returns a `StepResult` (`Done` with `Exit`, or the next `Cursor`).
+- `g.Resume(ctx, cursor, env, anda.ResumeOptions{...})` steps until `END`, or pauses cleanly (`Done == false`, with the cursor to continue from) when `ctx` is cancelled, `MaxSteps` nodes have run (`0` = unlimited), or `OnStep` returns `false`.
+
+```go
+res, err := g.Resume(ctx, saved, env, anda.ResumeOptions[State]{
+	MaxSteps: 100,
+	OnStep: func(r anda.StepResult[State]) (bool, error) {
+		return true, store.Put(r) // persist r.Cursor, or clean up on r.Done
+	},
+})
+```
+
+Checkpoints happen only between completed nodes, so a crash mid-node replays that node (at least once): make side effects idempotent. If `OnStep` returns an error, `Resume` returns it even though the node ran. A cursor naming an unknown node or with negative `Steps` is rejected. A cursor is serialisable only if `S` is.
+
+Differences from TS: `ctx` replaces `AbortSignal`; `MaxSteps == 0` means unlimited; Go loaders cannot fail, so there is no load-retry logic.
+
 ## Visualising, describing and validating
 
 ```go
@@ -58,3 +79,16 @@ go run ./examples/doubler
 ```
 
 Program specs are in [`specs/`](specs).
+
+## Releases
+
+Every pull request into `main` must carry exactly one label declaring its semver impact (checked by `.github/workflows/semver-label.yml`; see the PR template):
+
+| Label | Effect on merge |
+| --- | --- |
+| `semver:patch` | `vX.Y.Z+1`, new release |
+| `semver:minor` | `vX.Y+1.0`, new release |
+| `semver:major` | `vX+1.0.0`, new release |
+| `semver:none` | no tag, no release (docs, CI, tests) |
+
+On merge, `.github/workflows/release.yml` runs `go vet` and `go test`, then `scripts/next-version.sh` derives the next version from the latest `vX.Y.Z` tag (the first release is `v0.1.0`), tags the merge commit and creates a GitHub Release with generated notes. Go modules are versioned by tag, so no version file is rewritten. A `semver:major` bump to `v2` is refused until the module path gains a `/v2` suffix.

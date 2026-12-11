@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read semver label
+        id: level
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          level=$(echo "$LABELS" | tr ',' '\n' | grep -E '^semver:(patch|minor|major|none)$' | head -n1 | cut -d: -f2 || true)
+          if [ -z "$level" ]; then
+            echo "::error::Merged PR has no semver label."
+            exit 1
+          fi
+          echo "level=$level" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.level.outputs.level != 'none'
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        if: steps.level.outputs.level != 'none'
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        if: steps.level.outputs.level != 'none'
+        run: go vet ./... && go test ./...
+
+      - name: Tag and release
+        if: steps.level.outputs.level != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEVEL: ${{ steps.level.outputs.level }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          version=$(scripts/next-version.sh "$LEVEL")
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$version" -m "$version (#$PR_NUMBER)"
+          git push origin "$version"
+          gh release create "$version" --title "$version" --generate-notes --verify-tag
